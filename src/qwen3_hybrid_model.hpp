@@ -417,6 +417,7 @@ private:
     // --tp without the rank-0 INT8 head: projects the MTP row on every rank and merges the top-64 into
     // merged_val_/merged_idx_ (and the greedy token), so the readers see this step's MTP logits.
     void sync_mtp_sharded_head(int* out_next_token);
+    bool mtp_full_row_readable() const; // INT8 head wrote a full row that the logits readers can serve directly
     void enqueue_top64(void* logits, int rows);
     void merge_candidates(int rows, float* vals, int* ids, int* next);
     void read_logits_rows(float* dst, int start, int rows);

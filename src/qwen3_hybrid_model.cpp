@@ -26,6 +26,9 @@ namespace xe2 {
 
 namespace {
 
+// Largest vocabulary the two-stage GPU top-K (k_topk_s1_/k_topk_s2_: 128 work-groups x 256 x 12) can scan in one row.
+constexpr int kQ3GpuTopkMaxVocab = 128 * 256 * 12;
+
 uint16_t* row_ptr(void* base, int row, int width) {
     return static_cast<uint16_t*>(base) + (size_t)row * width;
 }
@@ -2301,6 +2304,14 @@ ze_command_list_handle_t Qwen3HybridEngine::get_or_record_mtp_graph(int M, int b
     return slot;
 }
 
+bool Qwen3HybridEngine::mtp_full_row_readable() const {
+    // The INT8 head wrote one full-vocab row to d_logits_. Under --tp the readers then run the GPU top-K over that
+    // whole row, so it must fit the kernel; otherwise sync_mtp_sharded_head() merges per-rank top-64 instead (rank 0's
+    // slice [0, vocab_.count) is the head of the full row, so its d_logits_ prefix is already its own shard).
+    return lm_head_i8_w_ != nullptr && k_lm_head_i8_vnni_ != nullptr &&
+           (peers_.empty() || cfg_.vocab_size <= kQ3GpuTopkMaxVocab);
+}
+
 void Qwen3HybridEngine::sync_mtp_sharded_head(int* out_next_token) {
     const size_t bytes = (size_t)local_.H * sizeof(uint16_t);
     if (!h_draft_input_)
@@ -2357,7 +2368,7 @@ void Qwen3HybridEngine::mtp_forward(const int* tok_ids, const int* positions, in
         }
         l0_.execute_recorded(cl);
         commit_seq_ = 0; // execute_recorded synced rank 0 queue past any rank-0 deferred commit
-        if (lm_head_i8_w_ != nullptr && k_lm_head_i8_vnni_ != nullptr) {
+        if (mtp_full_row_readable()) {
             mtp_full_logits_ready_ = true;
             if (out_next_token) *out_next_token = h_mtp_out_[0];
         } else if (!peers_.empty()) {
@@ -2389,7 +2400,7 @@ void Qwen3HybridEngine::mtp_forward(const int* tok_ids, const int* positions, in
     l0_.d2h(h_out_tok_, d_out_tok_, sizeof(int));
     l0_.sync();
     imm_dirty_ = false;
-    if (lm_head_i8_w_ != nullptr && k_lm_head_i8_vnni_ != nullptr) {
+    if (mtp_full_row_readable()) {
         mtp_full_logits_ready_ = true;
         if (out_next_token) *out_next_token = h_out_tok_[0];
     } else if (!peers_.empty()) {
@@ -2530,7 +2541,7 @@ void Qwen3HybridEngine::read_topk_logits(int rows, int K, float* out_val, int* o
     if (mtp_full_logits_ready_ && rows != 1) {
         throw std::runtime_error("Qwen3: MTP full-vocab top-K holds 1 row");
     }
-    if (cfg_.vocab_size > 128 * 256 * 12) {
+    if (cfg_.vocab_size > kQ3GpuTopkMaxVocab) {
         throw std::runtime_error("GPU top-K supports vocab_size <= 393216 (got " + std::to_string(cfg_.vocab_size) + ")");
     }
     const int num_wg = 128;
