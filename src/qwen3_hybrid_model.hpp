@@ -384,6 +384,10 @@ private:
     float* h_logits_stage_ = nullptr;
     void* d_draft_input_ = nullptr;
     void* d_draft_logits_ = nullptr;
+    // True while d_logits_ on rank 0 holds the single full-vocab row of the latest mtp_forward()
+    // (INT8 rank-0 head). Under --tp the target pass leaves merged_val_/merged_idx_ and the rank-sharded
+    // d_logits_ of the previous forward, so the logits readers must not serve those after an MTP step.
+    bool mtp_full_logits_ready_ = false;
 
     void load_kernels(const std::string& kernel_dir);
     void load_config_and_weights(const std::string& model_dir, const std::string& kernel_dir);
@@ -410,6 +414,9 @@ private:
     void launch_from_norm(const Q3PackedLinear& lin, void* out, int M, bool gather);
     void project_head(void* hidden, void* logits, int rows);
     void draft_candidates(void* hidden, void* local_logits, int rows, int k, void* vals, void* ids);
+    // --tp without the rank-0 INT8 head: projects the MTP row on every rank and merges the top-64 into
+    // merged_val_/merged_idx_ (and the greedy token), so the readers see this step's MTP logits.
+    void sync_mtp_sharded_head(int* out_next_token);
     void enqueue_top64(void* logits, int rows);
     void merge_candidates(int rows, float* vals, int* ids, int* next);
     void read_logits_rows(float* dst, int start, int rows);

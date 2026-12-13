@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`Qwen3HybridEngine` `--tp 2` + `--mtp-k > 0`: sampled MTP drafts read stale logits (`src/qwen3_hybrid_model.hpp`, `src/qwen3_hybrid_model.cpp`):** after `mtp_forward()`, `read_topk_logits()` returned `merged_val_` / `merged_idx_` from the previous target pass and `read_all_logits()` read every rank's previous target logits, so sampled drafts came from the wrong distribution and were almost never accepted. Greedy output was never affected (verification keeps it exact). Rank 0 now tracks `mtp_full_logits_ready_` when its INT8 head produced the full-vocab MTP row, and both readers use that row. Without the INT8 head (`XE_BF16_LMH=1`, or the head skipped for tight VRAM) `sync_mtp_sharded_head()` projects the MTP row on every rank and merges the top-64, so the greedy MTP draft token also covers the whole vocabulary instead of rank 0's half. Hardening: the flag is cleared on every forward and reset, and `draft_candidates()` allocates `d_draft_logits_` independently of `d_draft_input_`.
+
 ## [0.14.1] - 2026-12-11
 
 > **Binary-only stability & bugfix release — zero kernel pack rebuild required:** reuses the verified `v0.14.0` 78-file AOT kernel pack (`xe-serve-kernels-v0.14.0.tar.gz`, SHA-256 `bf2708b37bb85fe5dec639e72528fc4a7d181d0c701989f335736b4847f13133`). Existing `v0.14.0` users only need to rebuild or update the `xe-serve` binary (`./install.sh --install-bin`).
